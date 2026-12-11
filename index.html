@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Inventory & Sales Portal</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+</head>
+<body class="bg-light py-4">
+<div class="container">
+    <div class="d-flex justify-content-between align-items-center mb-4">
+        <h2 class="mb-0">Inventory & Sales Management Portal</h2>
+        <button onclick="refreshAll()" class="btn btn-outline-secondary btn-sm">Refresh</button>
+    </div>
+
+    <div id="alertBox" class="alert d-none" role="alert"></div>
+
+    <!-- KPI Summary Row -->
+    <div class="row g-3 mb-4" id="kpiRow">
+        <div class="col-md-3">
+            <div class="card p-3 shadow-sm">
+                <div class="text-muted small">Products</div>
+                <div class="fs-4 fw-bold" id="kpiProducts">0</div>
+            </div>
+        </div>
+        <div class="col-md-3">
+            <div class="card p-3 shadow-sm">
+                <div class="text-muted small">Stock Value</div>
+                <div class="fs-4 fw-bold" id="kpiStockVal">₹0</div>
+            </div>
+        </div>
+        <div class="col-md-3">
+            <div class="card p-3 shadow-sm">
+                <div class="text-muted small">Total Revenue</div>
+                <div class="fs-4 fw-bold text-success" id="kpiRevenue">₹0</div>
+            </div>
+        </div>
+        <div class="col-md-3">
+            <div class="card p-3 shadow-sm">
+                <div class="text-muted small">Critical Alerts</div>
+                <div class="fs-4 fw-bold text-danger" id="kpiCritical">0</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Forms Row -->
+    <div class="row g-4 mb-4">
+        <div class="col-md-6">
+            <div class="card p-3 shadow-sm h-100">
+                <h5>Add New Product</h5>
+                <input id="pName" class="form-control mb-2" placeholder="Product Name (e.g., Wireless Mouse)">
+                <input id="pCat" class="form-control mb-2" placeholder="Category (e.g., Electronics)">
+                <input id="pPrice" type="number" step="0.01" min="0.01" class="form-control mb-2" placeholder="Price (₹)">
+                <input id="pStock" type="number" min="0" class="form-control mb-2" placeholder="Initial Stock">
+                <button onclick="addProduct()" class="btn btn-primary w-100 mt-auto">Add Product</button>
+            </div>
+        </div>
+        <div class="col-md-6">
+            <div class="card p-3 shadow-sm h-100">
+                <h5>Log a Sale</h5>
+                <label class="form-label small text-muted mb-1">Select Product</label>
+                <select id="sProdSelect" class="form-select mb-2"></select>
+                <label class="form-label small text-muted mb-1">Quantity Sold</label>
+                <input id="sQty" type="number" min="1" class="form-control mb-3" placeholder="Quantity Sold">
+                <button onclick="recordSale()" class="btn btn-success w-100 mt-auto">Record Sale</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Inventory Table -->
+    <div class="card p-3 shadow-sm mb-4">
+        <h5>Live Inventory & Demand Status (Pandas Insights)</h5>
+        <div class="table-responsive">
+            <table class="table table-striped align-middle mt-2 mb-0">
+                <thead>
+                    <tr>
+                        <th>ID</th>
+                        <th>Product</th>
+                        <th>Category</th>
+                        <th>Price (₹)</th>
+                        <th>Stock</th>
+                        <th>Sold</th>
+                        <th>Revenue (₹)</th>
+                        <th>Status</th>
+                        <th>Actions</th>
+                    </tr>
+                </thead>
+                <tbody id="inventoryTable"></tbody>
+            </table>
+        </div>
+    </div>
+
+    <!-- Recent Sales Table -->
+    <div class="card p-3 shadow-sm">
+        <h5>Recent Sales</h5>
+        <div class="table-responsive">
+            <table class="table table-sm table-hover align-middle mt-2 mb-0">
+                <thead>
+                    <tr>
+                        <th>Sale ID</th>
+                        <th>Product</th>
+                        <th>Qty</th>
+                        <th>Unit Price (₹)</th>
+                        <th>Total (₹)</th>
+                        <th>Time (UTC)</th>
+                    </tr>
+                </thead>
+                <tbody id="salesTable"></tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+<script>
+const API = "http://127.0.0.1:8000";
+
+function showAlert(message, type = "info") {
+    const box = document.getElementById("alertBox");
+    box.className = `alert alert-${type}`;
+    box.textContent = message;
+    box.classList.remove("d-none");
+}
+
+function formatINR(num) {
+    return "₹" + Number(num || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 });
+}
+
+async function parseError(res) {
+    try {
+        const err = await res.json();
+        if (typeof err.detail === "string") return err.detail;
+        if (Array.isArray(err.detail)) return err.detail.map(d => d.msg).join(", ");
+    } catch (_) {}
+    return `Request failed (${res.status})`;
+}
+
+async function loadSummary() {
+    const res = await fetch(`${API}/analytics/summary`);
+    if (!res.ok) return;
+    const s = await res.json();
+    document.getElementById("kpiProducts").textContent = s.total_products;
+    document.getElementById("kpiStockVal").textContent = formatINR(s.inventory_value);
+    document.getElementById("kpiRevenue").textContent = formatINR(s.total_revenue);
+    document.getElementById("kpiCritical").textContent = s.critical_items;
+}
+
+async function loadInventoryAndDropdown() {
+    const res = await fetch(`${API}/analytics/low-stock`);
+    const data = await res.json();
+
+    const tbody = document.getElementById("inventoryTable");
+    const select = document.getElementById("sProdSelect");
+
+    if (!data.length) {
+        tbody.innerHTML = `<tr><td colspan="9" class="text-center text-muted py-3">No products yet. Add one above to get started.</td></tr>`;
+        select.innerHTML = `<option value="">-- Add a product first --</option>`;
+        return;
+    }
+
+    tbody.innerHTML = data.map(item => `
+        <tr>
+            <td>${item.id}</td>
+            <td class="fw-semibold">${item.name}</td>
+            <td>${item.category}</td>
+            <td>${formatINR(item.price)}</td>
+            <td>${item.stock}</td>
+            <td>${item.quantity}</td>
+            <td>${formatINR(item.revenue)}</td>
+            <td><span class="badge ${item.status === 'CRITICAL' ? 'bg-danger' : 'bg-success'}">${item.status}</span></td>
+            <td class="text-nowrap">
+                <button onclick="restockItem(${item.id}, '${item.name.replace(/'/g, "\\'")}')" class="btn btn-sm btn-outline-primary me-1">+ Restock</button>
+                <button onclick="deleteItem(${item.id}, '${item.name.replace(/'/g, "\\'")}')" class="btn btn-sm btn-outline-danger">Delete</button>
+            </td>
+        </tr>
+    `).join("");
+
+    const prevSelected = select.value;
+    select.innerHTML = data
+        .map(p => `<option value="${p.id}">#${p.id} — ${p.name} (Stock: ${p.stock}, ${formatINR(p.price)})</option>`)
+        .join("");
+    if (prevSelected && data.some(p => String(p.id) === prevSelected)) {
+        select.value = prevSelected;
+    }
+}
+
+async function loadSales() {
+    const res = await fetch(`${API}/sales/`);
+    if (!res.ok) return;
+    const sales = await res.json();
+    const tbody = document.getElementById("salesTable");
+
+    if (!sales.length) {
+        tbody.innerHTML = `<tr><td colspan="6" class="text-center text-muted py-2">No sales logged yet.</td></tr>`;
+        return;
+    }
+
+    tbody.innerHTML = sales.map(s => `
+        <tr>
+            <td>${s.id}</td>
+            <td>${s.product_name}</td>
+            <td>${s.quantity}</td>
+            <td>${formatINR(s.unit_price)}</td>
+            <td>${formatINR(s.total_amount)}</td>
+            <td class="text-muted small">${new Date(s.timestamp).toLocaleString()}</td>
+        </tr>
+    `).join("");
+}
+
+async function addProduct() {
+    const payload = {
+        name: document.getElementById("pName").value,
+        category: document.getElementById("pCat").value,
+        price: parseFloat(document.getElementById("pPrice").value),
+        stock: parseInt(document.getElementById("pStock").value, 10)
+    };
+
+    const res = await fetch(`${API}/products/`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+    });
+
+    if (!res.ok) {
+        showAlert(await parseError(res), "danger");
+        return;
+    }
+
+    document.getElementById("pName").value = "";
+    document.getElementById("pCat").value = "";
+    document.getElementById("pPrice").value = "";
+    document.getElementById("pStock").value = "";
+    showAlert("Product added successfully.", "success");
+    refreshAll();
+}
+
+async function recordSale() {
+    const productId = parseInt(document.getElementById("sProdSelect").value, 10);
+    const quantity = parseInt(document.getElementById("sQty").value, 10);
+
+    if (!productId || !quantity || quantity < 1) {
+        showAlert("Please select a product and enter a valid quantity.", "warning");
+        return;
+    }
+
+    const res = await fetch(`${API}/sales/`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ product_id: productId, quantity })
+    });
+
+    if (!res.ok) {
+        showAlert(await parseError(res), "danger");
+        return;
+    }
+
+    const data = await res.json();
+    document.getElementById("sQty").value = "";
+    showAlert(`${data.message}: ${data.quantity_sold} × ${data.product_name} (${formatINR(data.total_amount)}). Remaining stock: ${data.remaining_stock}.`, "success");
+    refreshAll();
+}
+
+async function restockItem(id, name) {
+    const input = prompt(`Enter restock quantity to add for "${name}":`, "10");
+    if (input === null) return;
+    const qty = parseInt(input, 10);
+    if (!qty || qty <= 0) {
+        showAlert("Please enter a positive number for restock.", "warning");
+        return;
+    }
+
+    const res = await fetch(`${API}/products/${id}/restock`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ quantity: qty })
+    });
+
+    if (!res.ok) {
+        showAlert(await parseError(res), "danger");
+        return;
+    }
+
+    showAlert(`Restocked ${qty} units of "${name}".`, "success");
+    refreshAll();
+}
+
+async function deleteItem(id, name) {
+    if (!confirm(`Delete "${name}" and its recorded sales?`)) return;
+
+    const res = await fetch(`${API}/products/${id}`, { method: "DELETE" });
+    if (!res.ok) {
+        showAlert(await parseError(res), "danger");
+        return;
+    }
+
+    showAlert(`Deleted "${name}".`, "info");
+    refreshAll();
+}
+
+async function refreshAll() {
+    await Promise.all([loadSummary(), loadInventoryAndDropdown(), loadSales()]);
+}
+
+refreshAll();
+</script>
+</body>
+</html>
